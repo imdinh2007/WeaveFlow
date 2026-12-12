@@ -6,21 +6,43 @@
 // ============================================================================
 // WeaveFlow — In-RAM Calibration Store & ESP32 C++ Exporter
 // Stores raw PCA9685 angles (0..180 deg -> 500..2400 us) for 1-to-1 transfer.
+//
+// POINT-TEACHING DATA MODEL:
+// Instead of relying on fragile inverse kinematics (which drifts when acrylic
+// links flex or servo horns are off by a few degrees), WeaveFlow uses
+// "Point-Teaching" (like industrial teach-pendant robots):
+//   - For each of the 6 diorama slots (0..5), we store ONE Base angle `DE[st]`
+//     plus TWO {Shoulder, Elbow} pairs:
+//       * `TREN[st]` ("above"): safe clearance height above the car/station
+//       * `DUOI[st]` ("below"): exact pick/place height centered on the RFID pad
+//   - Plus `KEP_MO` / `KEP_DONG` (gripper open/closed) and `NGHI` (rest pose).
+//
+// Because Arduino UNO R4 RAM resets on power loss, this class also supports
+// dumping (`DUMP`) and reloading (`LOAD`) its entire state to/from the PC JSON
+// backup (`calibration_profile.json`), and exporting ready-to-paste C++ arrays
+// (`EXPORT`) for the final WeaveFlow ESP32 Job Shop controller.
 // ============================================================================
 
 class CalibStore {
 public:
+  // Learned mechanical soft limits for each joint (CH 0..3).
   int gocMin[NUM_JOINTS];
   int gocMax[NUM_JOINTS];
 
+  // Gripper open (release) & closed (firm hold without motor buzz).
   int KEP_MO;
   int KEP_DONG;
 
+  // 6-station waypoint table:
+  // Sharing a single `DE[st]` per station ensures vertical pick/place motion
+  // along a clean radial line above each RC522 RFID reader.
   int DE[NUM_STATIONS];
   int TREN[NUM_STATIONS][2]; // {Shoulder, Elbow}
   int DUOI[NUM_STATIONS][2]; // {Shoulder, Elbow}
   int NGHI[3];               // {Base, Shoulder, Elbow}
 
+  // "Saved" flags act as safety interlocks: the firmware
+  // refuses to run `GOTO` or `TEST` on any station that hasn't been taught yet.
   bool nghiSaved;
   bool kepMoSaved;
   bool kepDongSaved;
@@ -61,6 +83,8 @@ public:
     kepDongSaved = false;
   }
 
+  // Clamps any requested target into the joint's safe soft
+  // window [gocMin, gocMax] before sending PWM to the PCA9685.
   int clampToSoftLimit(uint8_t ch, int angle) const {
     if (ch >= NUM_JOINTS) return angle;
     if (angle < gocMin[ch]) return gocMin[ch];
@@ -77,6 +101,8 @@ public:
     return true;
   }
 
+  // `markMin` / `markMax` let the operator lock the exact safe
+  // end-stop after backing off 2-3 deg from mechanical binding during `NUDGE`.
   bool markMin(uint8_t ch, int curDeg) {
     if (ch >= NUM_JOINTS) return false;
     if (curDeg < HARD_MIN_DEG || curDeg > HARD_MAX_DEG) return false;
@@ -126,6 +152,11 @@ public:
     kepDongSaved = true;
   }
 
+  // VERTICAL ALIGNMENT CHECK (TREN vs. DUOI):
+  // When saving `TREN` (hover) and `DUOI` (pick/place) for a station, we compare
+  // the Base angle recorded at both heights. If they differ by > BASE_ALIGN_WARN_DEG
+  // (3 deg), the robot would descend at an angle and risk knocking the car off
+  // the RFID antenna (~5 mm read tolerance through the 3 mm Formex deck).
   bool saveTren(uint8_t st, int b, int s, int e, bool* baseMismatchWarn = nullptr, int* baseDiffOut = nullptr) {
     if (st >= NUM_STATIONS) return false;
     DE[st]        = b;
@@ -222,6 +253,12 @@ public:
     return m;
   }
 
+  // PRE-FLIGHT READINESS INTERLOCK:
+  // Before executing a 12-phase transfer (`TEST <from> <to>`), we verify that
+  // every waypoint involved in the move (NGHI, KEP_MO, KEP_DONG, plus TREN and
+  // DUOI for both source and destination stations) has been explicitly taught.
+  // This prevents the arm from blindly driving to default {90,90,90} angles and
+  // colliding with the diorama or RFID fixtures.
   bool canRunTest(uint8_t from, uint8_t to, Print& out) const {
     if (from >= NUM_STATIONS || to >= NUM_STATIONS) {
       out.println(F("[ERR] Station index must be 0..5."));
@@ -260,6 +297,10 @@ public:
   }
 
   // Machine-readable full calibration profile dump for arm_teleop.py JSON sync
+  // PC BACKUP PROTOCOL:
+  // Lines prefixed with `@` are structured telemetry parsed by `arm_teleop.py`
+  // to persist RAM calibration into `calibration_profile.json` on the PC so
+  // power-cycling the UNO R4 never loses taught station coordinates.
   void printProfileDump(Print& out) const {
     out.println(F("@PROFILE_BEGIN"));
     for (uint8_t ch = 0; ch < NUM_JOINTS; ++ch) {
@@ -295,6 +336,10 @@ public:
   }
 
   // Copy-paste-ready WeaveFlow ESP32 C++ configuration block
+  // BRIDGE TO FINAL WEAVEFLOW ESP32 FIRMWARE:
+  // Prints valid C++ arrays (`gocMin`, `gocMax`, `KEP_MO`, `KEP_DONG`, `DE`,
+  // `TREN`, `DUOI`, `NGHI`) in the exact station order expected by the final
+  // ESP32 Job Shop controller & Digital Twin Web Dashboard.
   void printWeaveFlowConfig(Print& out) const {
     out.println(F("// ============================================================================"));
     out.println(F("// WeaveFlow ESP32 Calibration Config (Raw PCA9685 Angles: 500-2400 us @ 50Hz)"));

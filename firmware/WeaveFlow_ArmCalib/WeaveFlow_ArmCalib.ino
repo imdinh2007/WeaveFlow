@@ -1,3 +1,28 @@
+// ============================================================================
+// WeaveFlow_ArmCalib.ino
+// Arduino UNO R4 Minima — 4-DOF Acrylic MeArm Calibration & Live Teleop
+//
+// Libraries required (install via Arduino IDE Library Manager):
+//   - Wire.h (built-in)
+//   - Adafruit_PWMServoDriver.h ("Adafruit PWM Servo Driver Library")
+//
+// Safety invariants:
+//   1. Boot/Reset leaves CH 0..3 DETACHED via setPWM(ch, 0, 0).
+//   2. PCA9685 runs at 50 Hz, 27 MHz osc, 500-2400 us -> 0-180 deg (ESP32 1-to-1).
+//   3. Space (leading/moving), 'x' (moving/line), or '!' (anytime) triggers E-STOP.
+//   4. Smoothstep interpolation (20 ms ticks) polls E-STOP continuously.
+//
+// ROLE IN THE WEAVEFLOW MINI-FACTORY:
+// This main Arduino sketch turns the UNO R4 Minima into an interactive
+// "teach pendant" for WeaveFlow's 4-DOF MeArm:
+//   1. Receives live keyboard jogs & calibration commands over USB Serial.
+//   2. Drives the PCA9685 safely via `ServoDriver` (smoothstep + E-STOP).
+//   3. Stores taught joint limits & 6-station poses (INBOUND, PAINT, DOOR & GLASS,
+//      WHEELS, BUFFER, OUTBOUND) in `CalibStore`.
+//   4. Lets you dry-run the exact 12-phase (8000 ms) pick-and-place transfer
+//      (`TEST <from> <to>`) before exporting `weaveflow_angles.h` to the ESP32.
+// ============================================================================
+
 #include <Arduino.h>
 #include <Wire.h>
 #include <Adafruit_PWMServoDriver.h>
@@ -61,6 +86,9 @@ static uint8_t tokenize(char* buf, char* tokens[], uint8_t maxTokens) {
   return count;
 }
 
+// Scales smooth move duration proportionally to the largest
+// joint angle change (~55 deg/s) so short moves feel snappy and long moves
+// remain gentle on the acrylic linkage.
 static uint16_t computeSmoothDuration(int maxDeltaDeg) {
   int d = abs(maxDeltaDeg);
   uint32_t ms = static_cast<uint32_t>(d) * SET_MS_PER_DEG;
@@ -80,6 +108,10 @@ static void drainSerialQuick() {
 }
 
 // --- Immediate E-STOP Check (called continuously inside smoothstep & dwell loops) ---
+// ZERO-DELAY MOTION ABORT:
+// Passed as a callback into `ServoDriver::moveSmooth()` and `dwellWithEstop()`.
+// If the operator taps Space, 'x', '!', or ESC during a move, it drains any
+// leftover serial bytes and returns true so PWM is cut immediately.
 static bool checkMotionEstop() {
   while (Serial.available() > 0) {
     int ch = Serial.read();
@@ -102,6 +134,11 @@ static void triggerEstop(const char* reason) {
 }
 
 // --- Machine-Readable Telemetry Line for arm_teleop.py HUD ---
+// DIGITAL TWIN / HMI TELEMETRY PATTERN:
+// Every state change emits a single structured `@STATE ...` line containing
+// armed bitmask, live joint angles, soft limits, and saved station flags.
+// This mirrors the same HMI/Digital Twin telemetry concept used in WeaveFlow's
+// final ESP32 Web Dashboard (where real servo angles drive the live UI).
 static void emitState() {
   Serial.print(F("@STATE armed="));
   Serial.print(driver.armedMask());
@@ -304,6 +341,18 @@ static void cmdGotoStation(bool isTren, int st) {
 }
 
 // 12-Phase 8000 ms WeaveFlow Smoothstep Transfer Dry-Run
+// CORE MATERIAL-HANDLING CYCLE (WEAVEFLOW JOB SHOP):
+// This function executes the exact 12-phase pick-and-place sequence that the
+// final WeaveFlow ESP32 uses to move a car model between any two stations
+// (e.g., INBOUND -> PAINT for Car A, or PAINT -> BUFFER when next station is busy):
+//   P0-P1: Open claw & move to neutral `NGHI` (clears all fixtures).
+//   P2-P3: Rotate & hover over source (`TREN[from]`), then descend straight (`DUOI[from]`).
+//   P4-P5: Close claw (`KEP_DONG`) & dwell 200 ms so grip force settles securely.
+//   P6-P8: Lift straight up (`TREN[from]`), carry to destination (`TREN[to]`), lower (`DUOI[to]`).
+//   P9-P11: Release car (`KEP_MO`), lift clear (`TREN[to]`), and return to `NGHI`.
+// Notice `mask` bitmasks: `0x08` moves ONLY Gripper (CH 3), while `0x0F` moves
+// all 4 joints synchronously. Total duration is fixed at 8000 ms, which is why
+// robot utilization becomes the bottleneck under 2-car overlap (Case 2).
 static void cmdTestTransfer(int fromIdx, int toIdx) {
   if (fromIdx < 0 || fromIdx >= NUM_STATIONS || toIdx < 0 || toIdx >= NUM_STATIONS) {
     Serial.println(F("[ERR] Usage: TEST <from 0..5> <to 0..5>"));
@@ -427,6 +476,10 @@ static void cmdExport() {
 }
 
 // --- Command Parser ---
+// ZERO-COLLISION COMMAND PROTOCOL:
+// Because commands are parsed line-by-line (case-insensitive), a single-letter
+// line like `s` jogs the Shoulder down, while a multi-word line like `SET 0 90`
+// or `SAVE TREN 1` is never misread as individual jog keys (`s`, `e`, `a`).
 static void handleCommand(char* rawLine) {
   char* tok[8];
   uint8_t n = tokenize(rawLine, tok, 8);
@@ -874,6 +927,10 @@ static void printHelp() {
 }
 
 // --- Arduino Lifecycle ---
+// SAFE BOOTSTRAP:
+// Initializes USB Serial and immediately calls `driver.initDetached()` so all
+// 4 PCA9685 channels output PWM = 0 before the operator ever turns on the
+// external 5V 3A servo power supply.
 void setup() {
   Serial.begin(SERIAL_BAUD);
   // Wait briefly for USB CDC on UNO R4 Minima without blocking indefinitely
@@ -898,6 +955,12 @@ static void flushBufferedCommand() {
   lineLen = 0;
 }
 
+// MAIN EVENT LOOP & PRIORITY E-STOP INTERCEPTION:
+// Reads incoming bytes from USB Serial with a strict safety priority order:
+//   1. `'!'` anywhere or `' '` at start-of-line -> instant 0-ms E-STOP (never waits for '\n').
+//   2. `'\r'` / `'\n'` -> executes the buffered command line (`handleCommand`).
+//   3. 80 ms idle timeout -> auto-flushes single keys even if Serial Monitor is
+//      set to "No line ending", making the firmware forgiving in lab sessions.
 void loop() {
   // UNO R4 Minima native USB CDC does not reset on Serial Monitor open:
   // re-print banner automatically whenever Serial Monitor connects.
