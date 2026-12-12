@@ -11,6 +11,17 @@ Features:
   - Command & Calibration Menu (`:` or `m`) for `ARM <ch>`, `NUDGE`, `MARK`,
     `LIMIT`, `SET`, `SAVE`, `GOTO`, `TEST`, JSON Save/Load+Sync, and
     direct `weaveflow_angles.h` C++ export.
+
+PC OPERATOR HMI & CALIBRATION PERSISTENCE:
+While the Arduino UNO R4 Minima handles real-time 50 Hz servo control, this
+Python script acts as the PC-side Human-Machine Interface (HMI) for calibrating
+WeaveFlow's 6 diorama stations (INBOUND, PAINT, DOOR & GLASS, WHEELS, BUFFER,
+OUTBOUND). It solves three practical engineering problems:
+  1. Instant keyboard jogging (no pressing Enter after every 1-deg nudge).
+  2. Persistent backup (`calibration_profile.json`) because UNO R4 RAM clears
+     whenever USB is unplugged or reset.
+  3. One-click generation of `weaveflow_angles.h` so calibrated station poses
+     drop 1-to-1 into the final WeaveFlow ESP32 Job Shop firmware.
 """
 
 from __future__ import annotations
@@ -104,6 +115,11 @@ class StationPose:
     duoi_saved: bool = False
 
 
+# PC-SIDE MIRROR OF FIRMWARE STATE:
+# `ArmState` holds the live twin of the UNO R4's `CalibStore` + `ServoDriver`
+# state (synced via `@STATE` and `@PROF` telemetry). It knows how to serialize
+# to `calibration_profile.json` (for lab backups) and format `weaveflow_angles.h`
+# (for 1-to-1 drop-in use in the final WeaveFlow ESP32 Job Shop firmware).
 @dataclass
 class ArmState:
     armed_mask: int = 0
@@ -261,6 +277,11 @@ class RawKeyReader:
         return ch
 
 
+# BACKGROUND TELEMETRY & COMMAND CONTROLLER:
+# Runs a dedicated background thread (`_rx_loop`) that continuously reads
+# `@STATE` / `@PROF` telemetry from the UNO R4 while the main thread handles
+# zero-latency keyboard input and ANSI HUD redraws. `state_lock` protects
+# shared `ArmState` data between the two threads.
 class TeleopController:
     def __init__(self, port: str, baud: int, profile_path: Path, header_path: Path) -> None:
         self.port = port
@@ -424,6 +445,11 @@ class TeleopController:
         self.send_line("DUMP")
         return self.dump_done_event.wait(timeout=timeout_s)
 
+    # CALIBRATION PERSISTENCE (JSON <-> UNO R4 RAM):
+    # `save_profile_json` pulls a fresh `DUMP` from the UNO R4 and writes it to
+    # disk; `load_and_sync_json` replays `LOAD LIMIT/KEP/NGHI/TREN/DUOI` lines
+    # back to the board after a reset so the operator never have to re-teach all
+    # 6 diorama stations from scratch.
     def save_profile_json(self, path: Optional[Path] = None) -> Path:
         target = path or self.profile_path
         self.request_dump_sync()
@@ -496,6 +522,11 @@ class TeleopController:
         self.add_log(f"[PC] Exported C++ header -> {target}")
         return target
 
+    # LIVE TERMINAL HMI DASHBOARD:
+    # Displays real-time armed status, raw angle + PWM pulse width (us), visual
+    # position bar within [gocMin..gocMax], and a checklist of taught stations
+    # S0..S5 (`T` = TREN saved, `D` = DUOI saved) so operators always know
+    # what is safe to run before executing `TEST <from> <to>`.
     def render_hud(self) -> None:
         if self.in_prompt:
             return
@@ -772,6 +803,10 @@ def main() -> None:
                 continue
 
     finally:
+        # FAIL-SAFE DETACH ON EXIT:
+        # Restores normal terminal mode and, if any servo is still energized,
+        # automatically sends raw `'!'` E-STOP so the arm never stays holding
+        # torque unattended after the operator closes the script.
         reader.exit_raw()
         print("\n[INFO] Exiting arm_teleop.py...")
         with ctrl.state_lock:

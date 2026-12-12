@@ -14,6 +14,13 @@
 // - Per-channel & global arming with staggered engagement
 // - Soft-limit clamping + optional coupled Shoulder/Elbow linkage guard
 // - Rate-limited jogging + smoothstep 20 ms interpolation with instant E-STOP
+//
+// HARDWARE ACTUATION & SAFETY LAYER (PLC LEVEL):
+// In WeaveFlow's 4-layer industrial architecture (WMS -> WCS -> PLC -> Field),
+// this class represents the low-level PLC motion driver. It translates high-level
+// station goals into safe, vibration-free 50 Hz PWM signals on the PCA9685 so
+// the lightweight acrylic MeArm can pick and place 44x34x12 mm car models
+// accurately onto the 5 RC522 RFID pads without shaking, stalling, or snapping.
 // ============================================================================
 
 using EstopCheckFn = bool (*)();
@@ -32,6 +39,13 @@ public:
 
   // Initialize I2C + PCA9685 and guarantee all channels start DETACHED (PWM=0).
   // Returns true if PCA9685 responded at PCA9685_I2C_ADDR.
+  //
+  // BOOT-LIMP SAFETY INVARIANT:
+  // First we probe I2C address 0x40 to confirm wiring before issuing commands.
+  // Then we explicitly call `estopDetachAll()` so all 4 servos start limp
+  // (PWM = 0). Because hobby servos jump violently to a default angle if given
+  // a pulse on power-up, keeping them detached lets the operator position the arm
+  // neutrally by hand before energizing joints one by one.
   bool initDetached() {
     Wire.begin();
 
@@ -51,6 +65,8 @@ public:
   }
 
   bool isPcaDetected() const { return pcaDetected_; }
+  // `armedMask_` is a 4-bit bitmask (bit 0 = Base .. bit 3 = Gripper):
+  // 0x00 = DISARMED, 0x0F (binary 1111) = ALL 4 ARMED, anything in between = PARTIAL_ARMED.
   uint8_t armedMask() const { return armedMask_; }
   bool isAnyArmed() const { return armedMask_ != 0; }
   bool isAllArmed() const { return (armedMask_ & 0x0F) == 0x0F; }
@@ -69,6 +85,10 @@ public:
   }
 
   // Convert raw angle [0..180 deg] to pulse width [500..2400 us]
+  // LINEAR PWM MAPPING:
+  // Formula: us = 500 + (deg / 180.0) * (2400 - 500).
+  // At 50 Hz (20,000 us period), the servo's internal potentiometer compares
+  // this pulse width to its shaft position and drives the motor to match.
   static uint16_t angleToMicros(float deg) {
     if (deg < 0.0f)   deg = 0.0f;
     if (deg > 180.0f) deg = 180.0f;
@@ -78,6 +98,10 @@ public:
   }
 
   // Optional coupled Shoulder (CH 1) + Elbow (CH 2) acrylic linkage safety guard
+  // PARALLELOGRAM LINKAGE COLLISION GUARD:
+  // Checks both (Shoulder + Elbow) and (Shoulder - Elbow) against measured
+  // bounds so the acrylic linkages cannot lock up or snap even when each joint
+  // individually appears inside its solo soft limits.
   static bool checkCoupledGuard(int shoulderDeg, int elbowDeg, Print* errOut = nullptr) {
     if (!COUPLED_GUARD_ENABLED) return true;
     int sum  = shoulderDeg + elbowDeg;
@@ -101,6 +125,10 @@ public:
   }
 
   // Immediate E-STOP: cut PWM on all 4 channels via setPWM(ch, 0, 0)
+  // EMERGENCY STOP (DEVIATION CONTROL):
+  // Writing (0, 0) turns off the PCA9685 output pulses completely, removing
+  // holding torque so a jammed or mis-aimed arm immediately goes limp instead
+  // of burning out an SG90/MG90S servo or snapping the acrylic frame.
   void estopDetachAll() {
     if (pcaDetected_) {
       for (uint8_t ch = 0; ch < NUM_JOINTS; ++ch) {
@@ -121,6 +149,9 @@ public:
   }
 
   // Arm a single channel (optionally specifying initial target angle)
+  // SINGLE-CHANNEL BRING-UP:
+  // Lets the operator energize one joint at a time (e.g., `ARM 1 90`) to verify
+  // which physical servo is Shoulder vs. Elbow before ever powering all 4.
   bool armChannel(uint8_t ch, const CalibStore& store, bool hasAngle, int angleDeg, Print& out) {
     if (ch >= NUM_JOINTS) {
       out.println(F("[ERR] Channel must be 0..3."));
@@ -149,6 +180,10 @@ public:
   }
 
   // Arm all 4 channels at their current clamped targets with brief staggered engagement
+  // STAGGERED SOFT-START:
+  // Engages CH 0 -> CH 1 -> CH 2 -> CH 3 spaced by `ARM_STAGGER_MS` (40 ms)
+  // while polling E-STOP in between. This spreads out servo startup current
+  // draw on the external 5V 3A PSU and avoids voltage dips.
   bool armServos(const CalibStore& store, Print& out, EstopCheckFn estopCheck) {
     if (!pcaDetected_ && !initDetached()) {
       out.println(F("[ERR] PCA9685 khong phan hoi tai I2C 0x40! Kiem tra day VCC(5V)/GND/SDA(A4)/SCL(A5)."));
@@ -188,6 +223,9 @@ public:
   }
 
   // Write a single channel clamped to soft & hard bounds. Returns false if blocked.
+  // Central hardware gatekeeper: every motion command funnels
+  // through soft-limit clamping, hard-limit clamping, and coupled-guard checks
+  // before touching the PCA9685 hardware registers.
   bool writeAngleClamped(uint8_t ch, float deg, const CalibStore& store, Print* errOut = nullptr) {
     if (ch >= NUM_JOINTS || !isChannelArmed(ch)) return false;
 
@@ -210,6 +248,12 @@ public:
 
   // Rate-limited single-channel keyboard jog.
   // INVERT[ch] flips ONLY logicalDir (+1 / -1); stored angle remains raw PCA9685 deg.
+  //
+  // ERGONOMIC TELEOP WITH RATE LIMITING:
+  // Holding down a keyboard key can flood serial with 30+ repeats/sec.
+  // Enforcing `JOG_MIN_INTERVAL_MS` (40 ms) caps jog speed so the operator can
+  // smoothly position the gripper over each station's RFID center without
+  // overshooting or jerking the acrylic frame.
   bool jogChannel(uint8_t ch, int logicalDir, int stepDeg, const CalibStore& store, Print& out) {
     if (ch >= NUM_JOINTS) return false;
     if (!isChannelArmed(ch)) {
@@ -245,6 +289,12 @@ public:
 
   // Carefully nudge 1-2 deg to discover acrylic mechanical end-stops.
   // Auto-expands soft limit within [HARD_MIN_DEG, HARD_MAX_DEG].
+  //
+  // SAFE WORKSPACE DISCOVERY:
+  // Restricts delta to [-2..+2] deg so a typo (like `NUDGE 1 50`) is rejected.
+  // When intentionally nudging past the conservative boot soft limit, it
+  // auto-expands `gocMin`/`gocMax` so the operator can creep up to the real acrylic
+  // stop, back off 2-3 deg, and lock the final safe bound with `MARK MIN/MAX`.
   bool nudgeChannel(uint8_t ch, int delta, CalibStore& store, Print& out) {
     if (ch >= NUM_JOINTS) {
       out.println(F("[ERR] Channel must be 0..3."));
@@ -294,6 +344,18 @@ public:
 
   // Smoothstep multi-joint interpolation (s = f*f*(3 - 2*f), 20 ms update).
   // Polls estopCheck continuously inside the loop so Space/x/! aborts immediately.
+  //
+  // SMOOTHSTEP TRAJECTORY GENERATION:
+  // Jumping straight from angle A to angle B makes hobby servos accelerate
+  // abruptly, shaking the car out of the claw and flexing the acrylic links.
+  // Instead, every 20 ms (50 Hz) we compute normalized progress f = elapsed / T
+  // in [0, 1] and shape it with the cubic Hermite smoothstep curve:
+  //     s(f) = f^2 * (3 - 2f)
+  // Because its derivative ds/df = 6f(1 - f) is 0 at both f = 0 and f = 1, the
+  // arm starts and stops with zero velocity (smooth S-curve acceleration),
+  // giving repeatable, accurate car placement onto the 5 RC522 RFID pads.
+  // Crucially, `estopCheck()` is polled on every loop iteration so an E-STOP
+  // cuts power in <1 ms even in the middle of an 8-second transfer cycle!
   bool moveSmooth(const float targetAngles[NUM_JOINTS],
                   uint8_t moveMask,
                   uint16_t durationMs,
@@ -388,6 +450,9 @@ public:
   }
 
   // Dwell helper (e.g., Phase 5 grip settle) with continuous E-STOP polling
+  // Instead of a blind `delay(200)` (which would freeze E-STOP
+  // listening), this non-blocking wait lets the gripper stabilize its hold on
+  // the car model before lifting while keeping E-STOP active the entire time.
   bool dwellWithEstop(uint16_t durationMs, EstopCheckFn estopCheck, Print& out) {
     uint32_t tStart = millis();
     while (millis() - tStart < durationMs) {
