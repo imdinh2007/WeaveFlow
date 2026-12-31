@@ -21,16 +21,13 @@ const { chromium } = require('playwright')
           write(bytes) {
             const cmd = new TextDecoder().decode(bytes).trim().split(' ')[0]
             if (cmd === 'SCAN') {
-              for (let i = 0; i < 5; i++) reply('TAG ' + i + ' -')
+              reply('TAG 0 -')
               return
             }
             if (cmd === 'MOVE' && window.stall) return
             if (cmd === 'MOVE' && line.move) {
               const m = line.move
-              if (m.phase === 6 && m.from !== 4)
-                reply('TAG ' + inputs.indexOf(m.from) + ' -')
-              if (m.phase === 9 && m.to !== 4)
-                reply('TAG ' + inputs.indexOf(m.to) + ' ' + uids[m.job.id])
+              if (m.phase === 6 && m.from === 0) reply('TAG 0 -')
             }
             reply(
               {
@@ -62,24 +59,24 @@ const { chromium } = require('playwright')
         (s, i) =>
           (poses[s] = [armPose[0] + i * 10, armPose[1], armPose[2], armPose[3] + i]),
       )
-      Object.keys(sample).forEach((s, i) => (uids[s] = 'AAAAAAAA'.slice(1) + i))
+      carTypes.forEach((c, i) => (carUids[c] = 'AAAAAAAA'.slice(1) + i))
     })
     await p.click('[data-page=line]')
     await p.click('#start')
     await p.click('dialog .primary')
     await p.waitForFunction(() => gate === 'load')
-    await p.evaluate(() => reply('TAG 0 ' + uids.A1))
+    await p.evaluate(() => reply('TAG 0 ' + carUids.A))
     await p.click('#activity + button')
     await p.waitForFunction(() => fault || (line.slot(1) && !busy))
     assert.equal(
       await p.evaluate(() => !fault && line.slot(1)?.id === 'A1'),
       true,
     )
-    await p.evaluate(() => reply('TAG 1 FFFFFFFF'))
+    await p.evaluate(() => reply('TAG 0 !'))
     await p.waitForFunction(() => fault)
     assert.deepEqual(
       await p.evaluate(() => [needsOff, running, $('alert').textContent]),
-      [true, false, 'Unexpected or missing tag at Paint'],
+      [true, false, 'RFID reader unavailable'],
     )
     await p.click('[data-page=teach]')
     await p.click('#off')

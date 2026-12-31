@@ -9,8 +9,21 @@ const fmt = (t) =>
 const badge = (id) =>
   `<span class="car" style="background:${colors[id[0]][0]};color:${colors[id[0]][1]}">${id}</span>`
 const late = (l) => l.jobs.filter((j) => j.due && j.end > j.due).length
+const carTypes = ['A', 'B', 'C', 'D']
+function loadCarUids() {
+  const saved = get('carUids', null)
+  if (saved && typeof saved === 'object') {
+    const out = {}
+    for (const c of carTypes) out[c] = saved[c] || ''
+    return out
+  }
+  const legacy = get('uids', {})
+  const migrated = {}
+  for (const c of carTypes) migrated[c] = legacy[c + '1'] || legacy[c + '2'] || ''
+  return migrated
+}
 let due = get('deadlines', sample),
-  uids = get('uids', {}),
+  carUids = loadCarUids(),
   rule = 'FIFO',
   line = new Line(rule, due),
   running = false,
@@ -127,48 +140,77 @@ function render() {
       )
       .join('')
   $('apply').disabled = running || busy
+  if ($('saveCarTags')) $('saveCarTags').disabled = running || busy
   $('usb').disabled = running || busy
 }
+const carForTag = (uid) =>
+  validUID(uid) ? carTypes.find((c) => carUids[c] === uid) || '' : ''
+const uidForJob = (id) => (id ? carUids[id[0]] || '' : '')
 function settings() {
+  if ($('carTags')) {
+    $('carTags').innerHTML = carTypes
+      .map(
+        (c) =>
+          `<tr><td>${badge('Car ' + c)}</td><td>${routes[c].map(([s, t]) => stations[s] + ' ' + t).join(' → ')}</td><td><input id="cu${c}" maxlength="20" placeholder="UID" value="${carUids[c] || ''}"></td><td><button id="cscan${c}">Use scan</button></td></tr>`,
+      )
+      .join('')
+    for (const c of carTypes)
+      $('cscan' + c).onclick = () =>
+        validUID(tags[0])
+          ? ($('cu' + c).value = tags[0])
+          : warn('Scan a tag on the RFID reader first.')
+  }
   $('jobs').innerHTML = Object.keys(sample)
     .map(
       (id) =>
-        `<tr><td>${badge(id)}</td><td>${routes[id[0]].map(([s, t]) => stations[s] + ' ' + t).join(' → ')}</td><td><input id="d${id}" type="number" min="0" max="65534" value="${due[id]}"></td><td><input id="u${id}" maxlength="20" placeholder="UID" value="${uids[id] || ''}"></td><td><button id="scan${id}">Use scan</button></td></tr>`,
+        `<tr><td>${badge(id)}</td><td>${routes[id[0]].map(([s, t]) => stations[s] + ' ' + t).join(' → ')}</td><td><input id="d${id}" type="number" min="0" max="65534" value="${due[id]}"></td></tr>`,
     )
     .join('')
-  for (let id in sample)
-    $('scan' + id).onclick = () =>
-      validUID(tags[0])
-        ? ($('u' + id).value = tags[0])
-        : warn('Scan a tag at Inbound first.')
 }
 const validUID = (s) => /^(?:[0-9A-F]{8}|[0-9A-F]{14}|[0-9A-F]{20})$/.test(s)
+function readCarTagsFromForm() {
+  const u = {}
+  for (const c of carTypes) {
+    const tag = ($('cu' + c)?.value || '').trim().toUpperCase()
+    if (tag && (!validUID(tag) || Object.values(u).includes(tag))) {
+      warn(
+        'Check Car ' +
+          c +
+          ' UID: must be unique and 8, 14 or 20 hex digits.',
+      )
+      return null
+    }
+    u[c] = tag
+  }
+  return u
+}
+if ($('saveCarTags'))
+  $('saveCarTags').onclick = () => {
+    const u = readCarTagsFromForm()
+    if (!u) return
+    carUids = u
+    put('carUids', u)
+    settings()
+    if (typeof monitor === 'function') monitor()
+    warn('Car RFID tags saved.')
+  }
 $('apply').onclick = () => {
-  const d = {},
-    u = {}
+  const u = readCarTagsFromForm()
+  if (!u) return
+  const d = {}
   for (let id in sample) {
     d[id] = $('d' + id).valueAsNumber
-    const tag = $('u' + id)
-      .value.trim()
-      .toUpperCase()
-    if (
-      !Number.isInteger(d[id]) ||
-      d[id] < 0 ||
-      d[id] > 65534 ||
-      (tag && (!validUID(tag) || Object.values(u).includes(tag)))
-    )
-      return warn(
-        'Check ' + id + ' deadline and unique UID (8, 14 or 20 hex digits).',
-      )
-    u[id] = tag
+    if (!Number.isInteger(d[id]) || d[id] < 0 || d[id] > 65534)
+      return warn('Check ' + id + ' deadline (0–65534 s).')
   }
   due = d
-  uids = u
+  carUids = u
   put('deadlines', d)
-  put('uids', u)
+  put('carUids', u)
   reset()
   settings()
-  warn('Batch saved.')
+  if (typeof monitor === 'function') monitor()
+  warn('Batch and car tags saved.')
 }
 $('defaults').onclick = () => {
   for (let id in sample) $('d' + id).value = sample[id]

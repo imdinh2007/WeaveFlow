@@ -44,11 +44,11 @@ function moveDuration(from, to, minMs = 1000) {
   return Math.min(10000, Math.max(minMs, armMs, gripMs))
 }
 const noRfid = () => !!$('noRfid')?.checked
-let tags = Array(5).fill('?'),
+let tags = ['?'],
+  lastAutoTag = '',
   pos = armPose.slice(),
   poses = {},
   epoch = 0
-const inputs = [0, 1, 2, 3, 5]
 const poseNames = [
   'Home',
   'Grip open',
@@ -242,6 +242,7 @@ function teach() {
     b.disabled = running || busy || (live && !armed)
   })
   if ($('routeDwell')) $('routeDwell').disabled = running || busy
+  if ($('autoRfid')) $('autoRfid').disabled = running || busy
   if ($('noRfidWrap')) $('noRfidWrap').hidden = !live
   if ($('noRfid')) $('noRfid').disabled = running || busy
   $('safety').hidden = !live
@@ -254,9 +255,57 @@ function teach() {
   monitor()
 }
 function monitor() {
+  const raw = tags[0]
+  const car = carForTag(raw)
   $('readers').textContent = live
-    ? inputs.map((s, i) => stations[s] + '  ' + tags[i]).join('   |   ')
-    : 'Connect the Uno to monitor five readers. Waiting slot has no reader.'
+    ? 'Inbound RFID  ' +
+      raw +
+      (car
+        ? '  →  Car ' + car
+        : raw === '-'
+          ? '  (empty)'
+          : raw === '!'
+            ? '  (reader fault)'
+            : raw === '?'
+              ? '  (waiting)'
+              : '  (unregistered tag)')
+    : 'Connect the Uno to monitor the Inbound RFID reader.'
+  if ($('routeRfid')) {
+    $('routeRfid').textContent = live
+      ? car
+        ? `Inbound RFID: ${raw} → Car ${car} detected`
+        : validUID(raw)
+          ? `Inbound RFID: ${raw} (unregistered — assign to Car A–D in Jobs & RFID)`
+          : raw === '!'
+            ? 'Inbound RFID: fault (!) — check SPI & 3.3V wiring'
+            : 'Inbound RFID: empty — place a car box (A–D) at Inbound'
+      : 'Connect the Uno to scan a car box (A–D) at Inbound or click a route below to simulate.'
+  }
+  if ($('runScanned')) {
+    $('runScanned').disabled = running || busy || (live && !armed) || !car
+    $('runScanned').textContent = car
+      ? `▶ Run scanned · Car ${car}`
+      : '▶ Run scanned car'
+  }
+}
+function maybeAutoRunRfid() {
+  if (
+    !$('autoRfid')?.checked ||
+    page !== 'teach' ||
+    !live ||
+    !connected ||
+    !armed ||
+    running ||
+    busy ||
+    document.querySelector('dialog[open]')
+  )
+    return
+  const tag = tags[0]
+  const car = carForTag(tag)
+  if (car && tag !== lastAutoTag) {
+    lastAutoTag = tag
+    runCarRoute(car, { fromRfid: true })
+  }
 }
 $('pose').onchange = () => {
   $('pose').blur()
@@ -311,11 +360,13 @@ function receive(s) {
   const [op, i, tag] = s.split(' ')
   if (
     op === 'TAG' &&
-    /^[0-4]$/.test(i) &&
+    i === '0' &&
     (validUID(tag) || ['-', '!'].includes(tag))
   ) {
-    tags[i] = tag
+    tags[0] = tag
+    if (tag === '-') lastAutoTag = ''
     monitor()
+    maybeAutoRunRfid()
   }
   if (op === 'PONG') lastPong = Date.now()
   if (s === pending?.response) {
@@ -341,6 +392,7 @@ async function disconnect() {
   port = null
   needsOff = connected = live = armed = busy = false
   tags.fill('?')
+  lastAutoTag = ''
   pos = armPose.slice()
   poses = loadPoses()
   reset()
@@ -636,35 +688,7 @@ function setGate(s) {
 }
 function inspect() {
   if (noRfid()) return ''
-  const m = line.move
-  for (let i = 0; i < 5; i++) {
-    const s = inputs[i],
-      seen = tags[i],
-      j = line.slot(s)
-    if (['!', '?'].includes(seen)) return stations[s] + ' reader unavailable'
-    if (
-      gate === 'load' &&
-      s === 0 &&
-      !j &&
-      (seen === '-' || seen === uids[line.next?.id])
-    )
-      continue
-    if (gate === 'collect' && s === 5 && seen === '-') continue
-    if (
-      m &&
-      s === m.from &&
-      (seen === uids[m.job.id] || (seen === '-' && m.phase >= 3))
-    )
-      continue
-    if (
-      m &&
-      s === m.to &&
-      (seen === '-' || (seen === uids[m.job.id] && m.phase >= 7))
-    )
-      continue
-    if (seen !== (j ? uids[j.id] : '-'))
-      return 'Unexpected or missing tag at ' + stations[s]
-  }
+  if (['!', '?'].includes(tags[0])) return 'RFID reader unavailable'
   return ''
 }
 async function startLive() {
@@ -676,10 +700,10 @@ async function startLive() {
     poses['Grip open'][3] === poses['Grip closed'][3]
   )
     return warn('Teach all 15 poses with distinct grip settings.')
-  if (!noRfid() && !line.jobs.every((j) => validUID(uids[j.id])))
-    return warn('Register eight unique tags under Jobs & RFID.')
-  if (!noRfid() && !tags.every((t) => t === '-'))
-    return warn('Begin with every reader connected and empty.')
+  if (!noRfid() && !carTypes.every((c) => validUID(carUids[c])))
+    return warn('Register all four unique car tags (A–D) under Jobs & RFID.')
+  if (!noRfid() && ['!', '?'].includes(tags[0]))
+    return warn('Connect the RFID reader before starting.')
   if (
     new Set(stations.map((s) => poses[s + ' · Contact'].slice(0, 3).join()))
       .size !== 6 ||
@@ -700,8 +724,8 @@ async function startLive() {
     ))
   )
     return
-  if (!noRfid() && !tags.every((t) => t === '-'))
-    return warn('Clear all readers before starting.')
+  if (!noRfid() && ['!', '?'].includes(tags[0]))
+    return warn('RFID reader unavailable. Check wiring before starting.')
   if (!armed || !connected || Date.now() - lastPong > 1500)
     return warn('Wait for USB heartbeat and start again.')
   warn()
@@ -715,14 +739,18 @@ proceed.onclick = () => {
   const error = inspect()
   if (error) return hold(error)
   if (gate === 'load') {
-    if (!noRfid() && tags[0] !== uids[line.next.id])
-      return warn('Waiting for ' + line.next.id + ' at Inbound.')
+    if (!noRfid() && tags[0] !== uidForJob(line.next.id))
+      return warn(
+        'Scan Car ' +
+          line.next.id[0] +
+          ' (' +
+          line.next.id +
+          ') on the RFID reader first.',
+      )
     if (!line.time) clockStart = performance.now() - 5000
     line.time = Math.max(50, line.time)
     line.load()
   } else {
-    if (!noRfid() && tags[4] !== '-')
-      return warn('Wait for the Outbound reader to clear.')
     line.remove()
   }
   setGate('')
@@ -765,13 +793,6 @@ async function transfer(m) {
       await go(seq[i], ms)
       if (token !== epoch) return
       if (i === 6) line.pick()
-      if (
-        !noRfid() &&
-        i === 7 &&
-        m.from !== 4 &&
-        tags[inputs.indexOf(m.from)] !== '-'
-      )
-        throw Error('Source tag still present after pickup')
       if (i === 10) line.place()
     }
     await new Promise((resolve) => setTimeout(resolve, 1300))
@@ -833,7 +854,7 @@ function gripPose(p, closed = false) {
 function setRouteStatus(text) {
   if ($('routeStatus')) $('routeStatus').textContent = text
 }
-function runCarRoute(car) {
+function runCarRoute(car, opts = {}) {
   const legs = routes[car]
   if (!legs) return
   const neededStations = [0, ...legs.map(([s]) => s), 5]
@@ -865,8 +886,9 @@ function runCarRoute(car) {
     ].join(' → ')
     if (
       live &&
+      !opts.fromRfid &&
       !(await ask(
-        `Run Car ${car} automatically (${pathLabel}) without RFID? Place the car at Inbound and keep the path clear.`,
+        `Run Car ${car} automatically (${pathLabel})? Place the car at Inbound and keep the path clear.`,
       ))
     )
       return
@@ -1031,6 +1053,17 @@ function runCarRoute(car) {
 document.querySelectorAll('[data-car]').forEach((b) => {
   b.onclick = () => runCarRoute(b.dataset.car)
 })
+if ($('runScanned'))
+  $('runScanned').onclick = () => {
+    const car = carForTag(tags[0])
+    if (!car)
+      return warn('Scan a registered Car A–D tag on the RFID reader first.')
+    runCarRoute(car)
+  }
+if ($('autoRfid'))
+  $('autoRfid').onchange = () => {
+    if ($('autoRfid').checked) maybeAutoRunRfid()
+  }
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     stopHold()

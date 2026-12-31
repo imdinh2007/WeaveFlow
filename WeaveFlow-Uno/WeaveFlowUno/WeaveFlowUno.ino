@@ -6,8 +6,8 @@
 // Hardware Configuration (Arduino Uno R3, ATmega328P, 2KB SRAM)
 // ============================================================================
 static const uint32_t SERIAL_BAUD          = 115200UL;
-static const uint8_t  NUM_READERS          = 5;
-static const uint8_t  READER_SS_PINS[NUM_READERS] = {2, 3, 4, 5, 6};
+static const uint8_t  NUM_READERS          = 1;
+static const uint8_t  READER_SS_PINS[NUM_READERS] = {2};
 static const uint8_t  READER_RST_PIN       = 9;
 static const uint8_t  SPI_HW_SS_PIN        = 10;
 
@@ -60,15 +60,10 @@ struct ReaderInfo {
   unsigned long lastInitAttemptMs;
 };
 
-// Shared RST pin 9 is driven explicitly in setup() and kept HIGH thereafter;
-// passing UNUSED_PIN prevents MFRC522 internals from floating pin 9 or
-// resetting all 5 readers during individual recovery.
+// RST pin 9 is driven explicitly in setup() and kept HIGH thereafter;
+// passing UNUSED_PIN prevents MFRC522 internals from floating pin 9.
 static MFRC522 readers[NUM_READERS] = {
-  MFRC522(READER_SS_PINS[0], MFRC522::UNUSED_PIN),
-  MFRC522(READER_SS_PINS[1], MFRC522::UNUSED_PIN),
-  MFRC522(READER_SS_PINS[2], MFRC522::UNUSED_PIN),
-  MFRC522(READER_SS_PINS[3], MFRC522::UNUSED_PIN),
-  MFRC522(READER_SS_PINS[4], MFRC522::UNUSED_PIN)
+  MFRC522(READER_SS_PINS[0], MFRC522::UNUSED_PIN)
 };
 
 static ReaderInfo readerInfo[NUM_READERS];
@@ -703,7 +698,7 @@ void setup() {
   pinMode(SPI_HW_SS_PIN, OUTPUT);
   digitalWrite(SPI_HW_SS_PIN, HIGH);
 
-  // Deselect all 5 MFRC522 readers before starting SPI.
+  // Deselect the MFRC522 reader before starting SPI.
   for (uint8_t i = 0; i < NUM_READERS; i++) {
     pinMode(READER_SS_PINS[i], OUTPUT);
     digitalWrite(READER_SS_PINS[i], HIGH);
@@ -732,7 +727,7 @@ void setup() {
   moving = false;
   pcaInit();
 
-  // Initialize all 5 RFID readers and capture initial tag/fault state silently.
+  // Initialize the RFID reader and capture initial tag/fault state silently.
   unsigned long now = millis();
   for (uint8_t i = 0; i < NUM_READERS; i++) {
     if (!configureReader(i)) {

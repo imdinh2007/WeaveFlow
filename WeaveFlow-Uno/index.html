@@ -143,11 +143,24 @@
         </div>
         <article class="route-card">
           <div class="row">
-            <h2>Automatic route test (no RFID)</h2>
+            <h2>Automatic route · RFID &amp; manual</h2>
             <select id="routeDwell" aria-label="Station wait time">
               <option value="quick" selected>Quick wait · 2 s</option>
               <option value="real">PDF wait · 4–12 s</option>
             </select>
+          </div>
+          <p id="routeRfid">
+            Connect the Uno to scan a car box (A–D) or click a route below to
+            simulate.
+          </p>
+          <div class="controls">
+            <button type="button" class="primary" id="runScanned">
+              ▶ Run scanned car
+            </button>
+            <label class="toggle"
+              ><input type="checkbox" id="autoRfid" /> Auto-run on RFID
+              scan</label
+            >
           </div>
           <p>
             Moves from current position → Home (open) → Inbound (pick) → each
@@ -182,11 +195,31 @@
           <p id="readers"></p>
         </article>
         <article>
+          <h2>Car RFID tags (4 boxes)</h2>
+          <p>
+            Assign one unique RFID tag to each car box (A, B, C, D). Place a box
+            on the reader and click Use scan, or type its hexadecimal UID.
+          </p>
+          <table>
+            <thead>
+              <tr>
+                <th>Car</th>
+                <th>Route · seconds</th>
+                <th>RFID UID</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="carTags"></tbody>
+          </table>
+          <div class="controls">
+            <button id="saveCarTags" class="primary">Save car tags</button>
+          </div>
+        </article>
+        <article>
           <h2>Batch settings</h2>
           <p>
-            Deadlines are seconds from run start. Use 0 for no deadline. Scan
-            each tag at Inbound or type its hexadecimal UID. Saving starts a
-            fresh batch.
+            Deadlines are seconds from run start. Use 0 for no deadline. Saving
+            starts a fresh batch.
           </p>
           <table>
             <thead>
@@ -194,8 +227,6 @@
                 <th>Job</th>
                 <th>Route · seconds</th>
                 <th>Due (s)</th>
-                <th>RFID UID</th>
-                <th></th>
               </tr>
             </thead>
             <tbody id="jobs"></tbody>
@@ -218,14 +249,14 @@
         </article>
       </section>
     </main>
-    <footer>WeaveFlow &nbsp; / &nbsp; Uno R3 · PCA9685 · 5 RFID readers</footer>
+    <footer>WeaveFlow &nbsp; / &nbsp; Uno R3 · PCA9685 · 1 RFID reader</footer>
     <div id="safety" hidden>
       <span id="hardware"></span
       ><button id="stop">■ Hold motion · Space</button>
     </div>
     <script src="engine.js?v=2"></script>
     <script src="cell.js?v=3"></script>
-    <script src="app.js?v=4"></script>
-    <script src="serial.js?v=18"></script>
+    <script src="app.js?v=5"></script>
+    <script src="serial.js?v=19"></script>
   </body>
 </html>
