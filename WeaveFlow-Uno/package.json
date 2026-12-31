@@ -1,0 +1,17 @@
+{
+  "name": "weaveflow-uno",
+  "version": "1.0.0",
+  "private": true,
+  "description": "WeaveFlow Uno R3 workstation, dashboard and wiring guide",
+  "scripts": {
+    "test": "node test.cjs",
+    "test:browser": "node tests/browser.cjs",
+    "test:usb": "node tests/mock-usb.cjs",
+    "test:wiring": "node tests/wiring.cjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "playwright": "1.66.1",
+    "three": "0.174.0"
+  }
+}

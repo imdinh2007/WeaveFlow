@@ -1,0 +1,11 @@
+# Dependencies & Python caches
+node_modules/
+__pycache__/
+*.pyc
+
+# Large videos, archives, and non-code artifacts in workspace root
+*.mp4
+*.zip
+*.docx
+.codex-attachments/
+WeaveFlow_FIFO_EDD_Tron_bo/

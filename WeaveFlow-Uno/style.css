@@ -1,0 +1,409 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: #f6f7fb;
+  color: #1a2036;
+  font:
+    14px/1.45 system-ui,
+    sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+header {
+  background: white;
+  border-bottom: 1px solid #e3e5ec;
+}
+.bar,
+main,
+footer {
+  width: min(1200px, 94%);
+  margin: auto;
+}
+.bar,
+.row,
+.controls,
+strong,
+nav,
+.switch,
+#safety {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.bar,
+.row,
+#safety {
+  justify-content: space-between;
+}
+.bar {
+  min-height: 70px;
+}
+strong {
+  font-size: 21px;
+  letter-spacing: -1px;
+}
+nav button {
+  border: none;
+  background: none;
+  color: #69718a;
+}
+nav .active,
+.switch .active {
+  background: #efedff;
+  color: #5141c8;
+}
+button,
+select,
+input,
+.upload {
+  background: white;
+  border: 1px solid #dfe1eb;
+  padding: 10px 15px;
+  border-radius: 9px;
+  color: inherit;
+  font: 600 13px system-ui;
+  cursor: pointer;
+}
+button:hover,
+.upload:hover {
+  border-color: #6b5bec;
+  background: #f0efff;
+}
+button:active:not(:disabled),
+button.holding {
+  border-color: #5845db;
+  background: #e4e0ff;
+  color: #3f30a6;
+}
+@media (prefers-reduced-motion: no-preference) {
+  button {
+    transition: background-color 120ms ease-out, border-color 120ms ease-out, scale 100ms ease-out;
+  }
+  button:active:not(:disabled),
+  button.holding {
+    scale: 0.97;
+  }
+}
+:where(button, select, input, a, .upload):focus-visible {
+  outline: 2px solid #5845db;
+  outline-offset: 2px;
+}
+button:disabled,
+select:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+button.primary {
+  background: #5845db;
+  color: white;
+  border-color: transparent;
+  min-width: 120px;
+}
+button.primary:hover {
+  background: #4033ab;
+}
+.switch {
+  gap: 0;
+  background: white;
+  border: 1px solid #dddfea;
+  padding: 3px;
+  border-radius: 10px;
+}
+.switch button {
+  padding: 7px 16px;
+  border: none;
+}
+main {
+  padding-top: 28px;
+}
+h1,
+h2,
+p {
+  margin: 0;
+}
+h1 {
+  font-size: 30px;
+  letter-spacing: -1.2px;
+}
+h2 {
+  font-size: 17px;
+  letter-spacing: -0.45px;
+}
+small,
+th {
+  font-size: 11px;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: #727990;
+  font-weight: 700;
+}
+section > small,
+#mode {
+  color: #5845db;
+}
+.metrics,
+.grid,
+#compare {
+  display: grid;
+  gap: 18px;
+  grid-template-columns: repeat(4, 1fr);
+  margin: 20px 0;
+}
+.grid {
+  grid-template-columns: 1.65fr 1fr;
+}
+article,
+.metric {
+  background: white;
+  border: 1px solid #e3e5ed;
+  border-radius: 17px;
+  padding: 20px 22px;
+  box-shadow: 0 3px 6px #24245603;
+  min-width: 0;
+  overflow: auto;
+}
+.metric {
+  padding: 16px 20px;
+  position: relative;
+}
+.metric b {
+  font-size: 27px;
+  display: block;
+  letter-spacing: -0.8px;
+  margin-top: 4px;
+}
+.metric svg {
+  position: absolute;
+  right: 18px;
+  top: 20px;
+  background: #f0edff;
+  stroke: #6755dd;
+  border-radius: 12px;
+  padding: 9px;
+  width: 39px;
+  height: 39px;
+}
+#map {
+  background:
+    radial-gradient(#dadfec 0.8px, transparent 0.9px) 0 0/15px 15px,
+    #f9faff;
+  border-radius: 12px;
+  margin: 17px 0;
+}
+svg {
+  display: block;
+}
+#map svg {
+  width: 100%;
+}
+#activity,
+#next,
+#stored,
+#readers,
+#routeStatus {
+  background: #f5f6fb;
+  padding: 13px;
+  border-radius: 10px;
+  font-size: 13px;
+}
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: white;
+  border: 1px solid #dfe1eb;
+  padding: 8px 12px;
+  border-radius: 9px;
+  font: 600 13px system-ui;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.toggle input {
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  padding: 0;
+  accent-color: #5845db;
+}
+.route-card {
+  margin-top: 18px;
+}
+.route-buttons {
+  flex-wrap: wrap;
+}
+#status,
+#rule,
+.badge {
+  padding: 5px 10px;
+  border-radius: 20px;
+  font-size: 12px;
+  background: #edeaff;
+  color: #5645c9;
+  font-weight: 600;
+}
+.green {
+  color: #08795d !important;
+  background: #dcf7ed !important;
+}
+.late {
+  color: #c53939;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  margin: 12px 0;
+}
+td,
+th {
+  padding: 11px 3px;
+  border-bottom: 1px solid #eff0f6;
+  white-space: nowrap;
+}
+td {
+  font-size: 13px;
+}
+th {
+  font-size: 10px;
+}
+tr:last-child td {
+  border: none;
+}
+.car {
+  display: inline-block;
+  text-align: center;
+  padding: 4px 9px;
+  border-radius: 7px;
+  font-weight: 700;
+}
+#compare {
+  grid-template-columns: 1fr 1fr;
+  margin-bottom: 0;
+}
+#compare > div {
+  border: 1px solid #e4e6ef;
+  border-radius: 12px;
+  padding: 16px;
+}
+#compare b {
+  font-size: 15px;
+}
+p,
+footer {
+  color: #616b82;
+  margin: 16px 0;
+}
+footer {
+  margin: 24px auto 96px;
+  font-size: 12px;
+}
+.axis {
+  padding: 15px 0;
+  border-bottom: 1px solid #eee;
+}
+.axis b {
+  min-width: 90px;
+}
+.axis meter {
+  flex: 1;
+  width: 20%;
+  accent-color: #5946dc;
+}
+.axis .val {
+  min-width: 64px;
+  text-align: right;
+}
+.axis button {
+  touch-action: none;
+  user-select: none;
+}
+#pose {
+  width: 100%;
+}
+#setup article {
+  margin: 16px 0;
+}
+input[type='number'] {
+  width: 96px;
+}
+#alert {
+  background: #ffebdf;
+  color: #842d12;
+  border-radius: 10px;
+  padding: 14px;
+  margin-bottom: 16px;
+}
+#safety {
+  position: fixed;
+  bottom: 0;
+  width: 100%;
+  background: #202539;
+  padding: 10px 4%;
+  color: white;
+}
+#stop {
+  background: #b72335;
+  color: white;
+}
+[hidden] {
+  display: none !important;
+}
+@media (max-width: 980px) {
+  .grid {
+    grid-template-columns: 1fr;
+  }
+  .metrics {
+    grid-template-columns: 1fr 1fr;
+  }
+  .bar,
+  .row,
+  .controls {
+    flex-wrap: wrap;
+  }
+  .bar {
+    padding: 12px 0;
+  }
+  nav {
+    order: 3;
+    width: 100%;
+    overflow: auto;
+  }
+  nav button {
+    white-space: nowrap;
+  }
+  .metric svg {
+    display: none;
+  }
+  #compare {
+    grid-template-columns: 1fr;
+  }
+  article,
+  .metric {
+    padding: 14px;
+  }
+  .metrics,
+  .grid {
+    gap: 10px;
+  }
+  .axis meter {
+    display: none;
+  }
+}
+dialog {
+  border: 0;
+  border-radius: 16px;
+  max-width: min(410px, 90%);
+  padding: 10px 24px 24px;
+}
+dialog::backdrop {
+  background: #12173377;
+}
+#activity + button {
+  margin-top: 14px;
+}
+#alert {
+  position: sticky;
+  top: 4px;
+  z-index: 2;
+}

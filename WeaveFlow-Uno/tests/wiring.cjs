@@ -1,0 +1,92 @@
+const { chromium } = require('playwright')
+const assert = require('node:assert/strict')
+const { pathToFileURL } = require('node:url')
+const path = require('node:path')
+;(async()=>{
+ const b=await chromium.launch({args:['--enable-unsafe-swiftshader']})
+ try{
+ const p=await b.newPage()
+ const errors=[]
+ p.on('pageerror',e=>errors.push(e.message))
+ await p.goto(pathToFileURL(path.resolve(__dirname,'../wiring-3d.html')).href)
+ await p.waitForSelector('#chap option',{state:'attached',timeout:5000})
+ const counts=await p.evaluate(()=>{
+ const counts=Array(5).fill(0)
+ const el=id=>document.getElementById(id)
+ if(el('chap').value!=='5')throw Error('Missing project overview')
+ el('next').click()
+ for(let i=0;i<100&&el('chap').value!=='5';i++){
+   if(document.querySelector('#wires .active')){
+    counts[+el('chap').value]++
+    if(document.querySelectorAll('.pin.point').length!==2)throw Error('Endpoints missing')
+    if([...document.querySelectorAll('.slots')].some(s=>s.querySelectorAll('.chosen').length!==1))throw Error('Missing highlight')
+    document.querySelectorAll('#focus button').forEach(b=>b.click())
+   }
+   el('next').click()
+ }
+ return counts
+ })
+ assert.deepEqual(counts,[8,1,4,1,0])
+ assert.equal(await p.locator('.pin.offline').count(),5)
+ await p.selectOption('#chap','2')
+ for (const [i,name] of ['Base','Shoulder','Elbow','Gripper'].entries()){
+   await p.locator('.headers .row0').nth(i).click()
+   assert.equal(await p.innerText('#detail h2'),name+' plug ↔ PCA CH '+i)
+   assert.equal(await p.locator('.headers .chosen').count(),3)
+ }
+ await p.selectOption('#chap','3')
+ await p.click('#next')
+ assert.match(await p.innerText('#detail'),/cannot confirm/)
+ await p.click('#all')
+ await p.click('#breadMode')
+ await p.waitForSelector('#breadMode[aria-pressed=true]')
+ assert.equal(await p.locator('#wires button').count(),8)
+ for(let i=0;i<8;i++){
+  await p.click('#next')
+  assert.equal(await p.locator('.slots .chosen').count(),2)
+ }
+ const prev=await p.innerText('#detail h2')
+ assert.match(prev,/E4.*SCL/)
+ await p.click('#fullMode')
+ await p.waitForSelector('#fullMode[aria-pressed=true]')
+ assert.equal(await p.inputValue('#chap'),'5')
+ await p.click('#breadMode')
+ await p.waitForSelector('#breadMode[aria-pressed=true]')
+ assert.equal(await p.innerText('#detail h2'),prev)
+ await p.click('#next')
+ assert.equal(await p.locator('#wires tr').count(),5)
+ await p.reload()
+ await p.waitForSelector('#breadMode[aria-pressed=true]')
+ assert.equal(await p.locator('canvas').count(),1)
+ await p.click('#fullMode')
+ await p.waitForSelector('#fullMode[aria-pressed=true]')
+ await p.click('#pics')
+ assert.equal(await p.evaluate(async()=>{const imgs=[...document.images];await Promise.all(imgs.map(i=>i.decode()));return imgs.length}),3)
+ await p.keyboard.press('Escape')
+ await p.click('#parts')
+ assert.equal(await p.locator('table').count(),2)
+ await p.keyboard.press('Escape')
+ const glb = require('node:fs').readFileSync(path.resolve(__dirname,'../WeaveFlow-wiring.glb'))
+ const model=JSON.parse(glb.subarray(20,20+glb.readUInt32LE(12)).toString())
+ const names=model.nodes.map(n=>n.name||'')
+ assert(names.includes('Breadboard'))
+ assert.equal(names.filter(n=>n.includes(' to ')).length,14)
+ for(const [i,joint] of ['Base','Shoulder','Elbow','Gripper'].entries()){
+   assert(names.includes(joint+' plug to PCA9685 CH '+i))
+   for (const key of ['PWM','V+','GND']) assert(names.includes('CH '+i+' '+key))
+ }
+ assert(names.includes('5 V supply DC pair to PCA9685 DC pair'))
+ assert(names.includes('Adapter DC output lead'))
+ assert(names.includes('Verified positive (+5 V) • left V+'))
+ assert(names.includes('Verified negative (0 V) • right GND'))
+ await p.goto(pathToFileURL(path.resolve(__dirname,'../wiring-3d.html')).href+'#power')
+ await p.waitForSelector('#tabs .powerPhoto')
+ assert.equal(await p.inputValue('#chap'),'3')
+ assert.match(await p.innerText('#strips'),/Left · V\+.*Right · GND/s)
+ await p.locator('#tabs img').evaluate(img=>img.decode())
+ assert.equal(await p.locator('#tabs img').evaluate(img=>img.naturalWidth),1280)
+ assert(!names.some(n=>/RFID interface|Fuse|3.3 V supply|Servo distribution/.test(n)))
+ assert.deepEqual(errors,[])
+ console.log('Verified 14 project cables including four servo plugs and a DC pair, eight breadboard jumpers, mode switching, endpoint controls, pin strips and three reference photos.')
+ }finally{await b.close()}
+})()

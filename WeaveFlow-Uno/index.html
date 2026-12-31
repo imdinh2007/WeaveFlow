@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>WeaveFlow · Line control</title>
+    <link rel="stylesheet" href="style.css?v=5" />
+  </head>
+  <body>
+    <header>
+      <div class="bar">
+        <strong
+          ><svg width="32" height="32" viewBox="0 0 32 32">
+            <rect width="32" height="32" rx="10" fill="#5946dc" />
+            <path
+              d="M6 10l5 13 5-13 5 13 5-13"
+              stroke="white"
+              stroke-width="3"
+              fill="none"
+              stroke-linejoin="round"
+            /></svg
+          >WeaveFlow</strong
+        >
+        <nav>
+          <button data-page="line" class="active">Overview</button
+          ><button data-page="teach">Teach arm</button
+          ><button data-page="setup">Jobs & RFID</button
+          ><button data-page="history">Run log</button>
+          <a href="wiring-3d.html#breadboard" target="_blank" rel="noopener" style="white-space:nowrap;color:#5140c7;font:600 13px system-ui;padding:8px;text-decoration:none">3D wiring ↗</a>
+        </nav>
+        <button id="usb">Connect Uno</button>
+      </div>
+    </header>
+    <main>
+      <div id="alert" role="alert" hidden></div>
+      <section id="line">
+        <div class="row title">
+          <div>
+            <small id="mode">SIMULATION</small>
+            <h1>Line overview</h1>
+          </div>
+          <div class="controls">
+            <div class="switch">
+              <button id="FIFO" title="First in, first out">FIFO</button
+              ><button id="EDD" title="Earliest due date">EDD</button>
+            </div>
+            <select id="speed" aria-label="Simulation speed">
+              <option>1×</option>
+              <option selected>5×</option>
+              <option>20×</option>
+              <option>60×</option>
+            </select>
+            <label class="toggle" id="noRfidWrap" hidden
+              ><input type="checkbox" id="noRfid" /> Test without RFID</label
+            >
+            <button id="reset">Reset</button
+            ><button id="start" class="primary">▶ Start run</button>
+          </div>
+        </div>
+        <div class="metrics" id="metrics"></div>
+        <div class="grid">
+          <article>
+            <div class="row">
+              <h2>Assembly cell</h2>
+              <span id="status"></span>
+            </div>
+            <div id="map"></div>
+            <div id="activity"></div>
+          </article>
+          <article>
+            <div class="row">
+              <h2>Job queue</h2>
+              <span id="rule"></span>
+            </div>
+            <table>
+              <thead>
+                <tr>
+                  <th>Car</th>
+                  <th>Status</th>
+                  <th>Due</th>
+                  <th>Finish</th>
+                </tr>
+              </thead>
+              <tbody id="queue"></tbody>
+            </table>
+            <div id="next"></div>
+          </article>
+        </div>
+        <article>
+          <div class="row">
+            <h2>Schedule comparison</h2>
+            <small>SIMULATED · SAME DEADLINES</small>
+          </div>
+          <div id="compare"></div>
+        </article>
+      </section>
+      <section id="teach" hidden>
+        <small>CALIBRATION</small>
+        <h1>Teach arm</h1>
+        <p id="teachHint"></p>
+        <div class="grid">
+          <article>
+            <div class="row">
+              <h2>Joint control</h2>
+              <select id="step" aria-label="Step size">
+                <option>5 µs</option>
+                <option selected>15 µs</option>
+                <option>30 µs</option>
+                <option>60 µs</option>
+                <option>100 µs</option>
+              </select>
+            </div>
+            <div id="axes"></div>
+            <p>
+              Tap for one step or hold to move continuously. Shift for 5 µs.
+              Space holds motion. Values show commands, not measured positions.
+            </p>
+            <div class="controls">
+              <button id="arm">Enable at center</button
+              ><button id="center">Move to center</button
+              ><button id="off">Disable PWM</button>
+            </div>
+          </article>
+          <article>
+            <h2>Save a pose</h2>
+            <p>
+              Choose a station and height. Save the open and closed gripper
+              separately.
+            </p>
+            <select id="pose"></select>
+            <p id="stored"></p>
+            <div class="controls">
+              <button class="primary" id="save">Save pose ↵</button
+              ><button id="recall">Move to pose</button>
+            </div>
+            <p id="count"></p>
+            <button id="backup">Export poses</button>
+            <label class="upload"
+              >Import poses<input type="file" id="import" accept=".json" hidden
+            /></label>
+            <button type="button" id="loadPdfPoses">Load PDF poses</button>
+          </article>
+        </div>
+        <article class="route-card">
+          <div class="row">
+            <h2>Automatic route test (no RFID)</h2>
+            <select id="routeDwell" aria-label="Station wait time">
+              <option value="quick" selected>Quick wait · 2 s</option>
+              <option value="real">PDF wait · 4–12 s</option>
+            </select>
+          </div>
+          <p>
+            Moves from current position → Home (open) → Inbound (pick) → each
+            station in order → Outbound (release) → Home. Press Space anytime to
+            hold.
+          </p>
+          <div class="controls route-buttons">
+            <button type="button" data-car="A">
+              ▶ Car A · Inbound → Paint → Doors &amp; glass → Wheels → Outbound
+            </button>
+            <button type="button" data-car="B">
+              ▶ Car B · Inbound → Doors &amp; glass → Wheels → Paint → Outbound
+            </button>
+            <button type="button" data-car="C">
+              ▶ Car C · Inbound → Wheels → Paint → Doors &amp; glass → Outbound
+            </button>
+            <button type="button" data-car="D">
+              ▶ Car D · Inbound → Paint → Wheels → Outbound
+            </button>
+          </div>
+          <p id="routeStatus">
+            Import or save all 15 poses, enable PWM, then choose a car route to
+            test.
+          </p>
+        </article>
+      </section>
+      <section id="setup" hidden>
+        <small>CONFIGURATION</small>
+        <h1>Jobs & RFID</h1>
+        <article>
+          <h2>Reader monitor</h2>
+          <p id="readers"></p>
+        </article>
+        <article>
+          <h2>Batch settings</h2>
+          <p>
+            Deadlines are seconds from run start. Use 0 for no deadline. Scan
+            each tag at Inbound or type its hexadecimal UID. Saving starts a
+            fresh batch.
+          </p>
+          <table>
+            <thead>
+              <tr>
+                <th>Job</th>
+                <th>Route · seconds</th>
+                <th>Due (s)</th>
+                <th>RFID UID</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="jobs"></tbody>
+          </table>
+          <div class="controls">
+            <button id="apply" class="primary">Save jobs</button
+            ><button id="defaults">Sample deadlines</button>
+          </div>
+        </article>
+      </section>
+      <section id="history" hidden>
+        <small>TRACEABILITY</small>
+        <h1>Run log</h1>
+        <article>
+          <div class="row">
+            <h2 id="logtitle"></h2>
+            <button id="export">Download CSV</button>
+          </div>
+          <div id="events"></div>
+        </article>
+      </section>
+    </main>
+    <footer>WeaveFlow &nbsp; / &nbsp; Uno R3 · PCA9685 · 5 RFID readers</footer>
+    <div id="safety" hidden>
+      <span id="hardware"></span
+      ><button id="stop">■ Hold motion · Space</button>
+    </div>
+    <script src="engine.js?v=2"></script>
+    <script src="cell.js?v=3"></script>
+    <script src="app.js?v=4"></script>
+    <script src="serial.js?v=18"></script>
+  </body>
+</html>
