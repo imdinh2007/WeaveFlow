@@ -1,5 +1,10 @@
 # Uno R3 wiring checklist
 
+> **Superseded for the current build:** the PCA9685 is bypassed and the RC522 is
+> read by an ESP32-S3. See [WIRING_ESP32.md](WIRING_ESP32.md) for the current
+> motor/RFID wiring. The rest of this file documents the older PCA9685 + Uno
+> reader setup.
+
 [Start with the plain breadboard](wiring-3d.html#breadboard) for a USB-only driver check. Keep the servos, external power and RFID disconnected. The breadboard uses A–E of rows 2, 4, 6 and 8. With four male-to-female leads you can skip it entirely and connect Uno GND, 5V, A4 and A5 directly to driver GND, VCC, SDA and SCL respectively.
 
 [Open the interactive 3D guide](wiring-3d.html) in a browser. Select a wire, then Zoom A or Zoom B to inspect each end. Full project shows the breadboard, USB connection, four servo plugs and separate servo supply. Select **Four servo plugs** and click a channel to see all three pins together. The five RFID readers remain offline. Automatic operation requires those readers.

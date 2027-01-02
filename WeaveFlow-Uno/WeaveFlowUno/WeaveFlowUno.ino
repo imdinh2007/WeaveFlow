@@ -1,26 +1,27 @@
-#include <SPI.h>
-#include <Wire.h>
-#include <MFRC522.h>
+#include <Servo.h>
+#include <SoftwareSerial.h>
 
 // ============================================================================
 // Hardware Configuration (Arduino Uno R3, ATmega328P, 2KB SRAM)
+//   RFID: RC522 is handled by an external ESP32-S3; Uno receives status
+//         lines from ESP32-S3 on D2 via SoftwareSerial.
+//   Servos: driven directly by the Servo library on D3/D5/D6/D7. Servo power
+//           comes from an external 5V supply with common ground.
 // ============================================================================
 static const uint32_t SERIAL_BAUD          = 115200UL;
 static const uint8_t  NUM_READERS          = 1;
-static const uint8_t  READER_SS_PINS[NUM_READERS] = {2};
-static const uint8_t  READER_RST_PIN       = 9;
-static const uint8_t  SPI_HW_SS_PIN        = 10;
 
-static const uint8_t  PCA9685_ADDR         = 0x40;
-static const uint8_t  PCA9685_MODE1        = 0x00;
-static const uint8_t  PCA9685_MODE2        = 0x01;
-static const uint8_t  PCA9685_LED0_ON_L    = 0x06;
-static const uint8_t  PCA9685_ALL_ON_L     = 0xFA;
-static const uint8_t  PCA9685_PRESCALE     = 0xFE;
-// 25MHz / (4096 * 50Hz) - 1 = 121.07 -> 121 (~50.03 Hz)
-static const uint8_t  PCA9685_PRESCALE_50HZ = 121;
+// ESP32-S3 -> Uno one-way UART link:
+// ESP32-S3 GPIO17 (TX) -> Uno D2 (SoftwareSerial RX); GND to GND.
+static const uint8_t  ESP_RX_PIN           = 2;
+static const uint8_t  ESP_TX_PIN           = 4;   // unused; leave unconnected
+static const uint32_t ESP_LINK_BAUD        = 9600UL;
+static const unsigned long ESP_LINK_TIMEOUT_MS = 1500UL;
+static const uint8_t  ESP_LINE_BUF_SIZE    = 40;
 
+// Servo channel order: CH0 Base, CH1 Shoulder, CH2 Elbow, CH3 Gripper.
 static const uint8_t  NUM_SERVOS           = 4;
+static const uint8_t  SERVO_PINS[NUM_SERVOS] = {3, 5, 6, 7};
 // Per-channel pulse bounds (us): CH0 Base, CH1 Shoulder, CH2 Elbow, CH3 Gripper.
 // Tune each channel to stay inside verified mechanical stops without stalling.
 static const uint16_t SERVO_MIN_US[NUM_SERVOS] = {350, 500, 500, 700};
@@ -44,7 +45,7 @@ static const uint8_t  LINE_BUF_SIZE        = 64;
 static const uint8_t  MAX_UID_LEN          = 10;
 
 // ============================================================================
-// RFID Reader State
+// RFID Reader State (fed by ESP32-S3 over SoftwareSerial)
 // ============================================================================
 enum ReaderState : uint8_t {
   READER_EMPTY = 0,
@@ -57,30 +58,21 @@ struct ReaderInfo {
   uint8_t       uid[MAX_UID_LEN];
   uint8_t       uidLen;
   unsigned long lastSeenMs;
-  unsigned long lastInitAttemptMs;
-};
-
-// RST pin 9 is driven explicitly in setup() and kept HIGH thereafter;
-// passing UNUSED_PIN prevents MFRC522 internals from floating pin 9.
-static MFRC522 readers[NUM_READERS] = {
-  MFRC522(READER_SS_PINS[0], MFRC522::UNUSED_PIN)
 };
 
 static ReaderInfo readerInfo[NUM_READERS];
-static uint8_t nextReaderIdx = 0;
-static unsigned long lastRfidPollMs = 0;
+static unsigned long lastEspStatusMs = 0;
 
 // ============================================================================
-// PCA9685 & Servo Motion State (Fail-closed at boot)
+// Servo Motion State (Fail-closed at boot)
 // ============================================================================
-static bool          pcaOk = false;
+static bool          servoReady = false;
 static bool          armed = false;
 static bool          hasArmed = false;
 static bool          moving = false;
 static float         curUs[NUM_SERVOS]    = {1500.0f, 1500.0f, 1500.0f, 1500.0f};
 static float         startUs[NUM_SERVOS]  = {1500.0f, 1500.0f, 1500.0f, 1500.0f};
 static float         targetUs[NUM_SERVOS] = {1500.0f, 1500.0f, 1500.0f, 1500.0f};
-static uint16_t      lastTicks[NUM_SERVOS] = {0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
 static unsigned long moveStartMs     = 0;
 static unsigned long moveDurationMs  = 0;
 static unsigned long lastServoStepMs = 0;
@@ -94,102 +86,39 @@ static uint8_t lineLen = 0;
 static bool    lineOverflow = false;
 
 // ============================================================================
-// PCA9685 Low-Level Driver (Wire @ 0x40, 50Hz)
+// Direct Servo Driver (Servo library, Timer1)
 // ============================================================================
-static bool pcaWriteReg(uint8_t reg, uint8_t val) {
-  Wire.beginTransmission(PCA9685_ADDR);
-  Wire.write(reg);
-  Wire.write(val);
-  return Wire.endTransmission() == 0;
-}
+static Servo servos[NUM_SERVOS];
+static bool servoAttached[NUM_SERVOS] = {false, false, false, false};
 
-static bool pcaDisableAll() {
-  for (uint8_t ch = 0; ch < NUM_SERVOS; ch++) {
-    lastTicks[ch] = 0xFFFF;
-  }
-  Wire.beginTransmission(PCA9685_ADDR);
-  Wire.write(PCA9685_ALL_ON_L);
-  Wire.write((uint8_t)0x00); // ON_L
-  Wire.write((uint8_t)0x00); // ON_H
-  Wire.write((uint8_t)0x00); // OFF_L
-  Wire.write((uint8_t)0x10); // OFF_H: FULL_OFF bit
-  return Wire.endTransmission() == 0;
-}
-
-static bool pcaInit() {
-  // Enable Auto-Increment (0x20) and enter SLEEP (0x10) before setting prescale.
-  if (!pcaWriteReg(PCA9685_MODE1, 0x30)) {
-    pcaOk = false;
-    return false;
-  }
-  // Totem-pole outputs (OUTDRV = 1).
-  if (!pcaWriteReg(PCA9685_MODE2, 0x04)) {
-    pcaOk = false;
-    return false;
-  }
-  // 50Hz PWM frequency.
-  if (!pcaWriteReg(PCA9685_PRESCALE, PCA9685_PRESCALE_50HZ)) {
-    pcaOk = false;
-    return false;
-  }
-  // Force all outputs OFF before waking oscillator (fail-closed).
-  if (!pcaDisableAll()) {
-    pcaOk = false;
-    return false;
-  }
-  // Wake oscillator (AI = 1, SLEEP = 0).
-  if (!pcaWriteReg(PCA9685_MODE1, 0x20)) {
-    pcaOk = false;
-    return false;
-  }
-  delayMicroseconds(500);
-  // Restart with Auto-Increment enabled.
-  if (!pcaWriteReg(PCA9685_MODE1, 0xA0)) {
-    pcaOk = false;
-    return false;
-  }
-  if (!pcaDisableAll()) {
-    pcaOk = false;
-    return false;
-  }
-  pcaOk = true;
-  return true;
-}
-
-static uint16_t usToTicks(uint16_t us) {
-  uint32_t ticks = ((uint32_t)us * 4096UL + 10000UL) / 20000UL;
-  if (ticks > 4095UL) {
-    ticks = 4095UL;
-  }
-  return (uint16_t)ticks;
-}
-
-static bool pcaSetServoUs(uint8_t ch, uint16_t us) {
+static bool servoAttachCh(uint8_t ch) {
   if (ch >= NUM_SERVOS) {
     return false;
   }
-  uint16_t ticks = usToTicks(us);
-  if (ticks == lastTicks[ch]) {
-    return true;
+  if (!servoAttached[ch]) {
+    servos[ch].attach(SERVO_PINS[ch], SERVO_MIN_US[ch], SERVO_MAX_US[ch]);
+    servoAttached[ch] = true;
   }
-  Wire.beginTransmission(PCA9685_ADDR);
-  Wire.write((uint8_t)(PCA9685_LED0_ON_L + (ch << 2)));
-  Wire.write((uint8_t)0x00);
-  Wire.write((uint8_t)0x00);
-  Wire.write((uint8_t)(ticks & 0xFF));
-  Wire.write((uint8_t)((ticks >> 8) & 0x0F));
-  if (Wire.endTransmission() != 0) {
-    pcaOk = false;
+  return true;
+}
+
+static bool servoSetUs(uint8_t ch, uint16_t us) {
+  if (ch >= NUM_SERVOS || !servoAttached[ch]) {
     return false;
   }
-  lastTicks[ch] = ticks;
+  servos[ch].writeMicroseconds(us);
   return true;
 }
 
 static void disarmServos() {
   moving = false;
   armed = false;
-  if (!pcaDisableAll()) pcaOk = false;
+  for (uint8_t ch = 0; ch < NUM_SERVOS; ch++) {
+    if (servoAttached[ch]) {
+      servos[ch].detach();
+      servoAttached[ch] = false;
+    }
+  }
 }
 
 // ============================================================================
@@ -222,144 +151,130 @@ static void emitErr(const __FlashStringHelper *reason) {
 }
 
 // ============================================================================
-// MFRC522 Initialization & Nonblocking Round-Robin Polling
+// ESP32-S3 RFID Link (SoftwareSerial, 9600 8N1, one-way status stream)
+//   ESP32 sends "S <UID>" (tag), "S -" (empty), or "S !" (reader fault)
+//   every ~200 ms. A missing stream for 1.5 s is treated as a fault.
 // ============================================================================
-static bool configureReader(uint8_t idx) {
-  MFRC522 &r = readers[idx];
-  uint8_t ver = r.PCD_ReadRegister(MFRC522::VersionReg);
-  if (ver == 0x00 || ver == 0xFF) {
-    return false;
-  }
-  // Register configuration matching MFRC522::PCD_Init() without blocking soft-reset.
-  // Timer: 40kHz (TPrescaler=0x0A9), TReload=0x0140 (320 ticks = 8ms) to keep
-  // WUPA/HLTA bounded well under one 20ms servo frame while exceeding ISO14443A margins.
-  r.PCD_WriteRegister(MFRC522::CommandReg, MFRC522::PCD_Idle);
-  r.PCD_WriteRegister(MFRC522::TxModeReg, 0x00);
-  r.PCD_WriteRegister(MFRC522::RxModeReg, 0x00);
-  r.PCD_WriteRegister(MFRC522::ModWidthReg, 0x26);
-  r.PCD_WriteRegister(MFRC522::TModeReg, 0x80);
-  r.PCD_WriteRegister(MFRC522::TPrescalerReg, 0xA9);
-  r.PCD_WriteRegister(MFRC522::TReloadRegH, 0x01);
-  r.PCD_WriteRegister(MFRC522::TReloadRegL, 0x40);
-  r.PCD_WriteRegister(MFRC522::TxASKReg, 0x40);
-  r.PCD_WriteRegister(MFRC522::ModeReg, 0x3D);
-  r.PCD_AntennaOn();
+static SoftwareSerial espSerial(ESP_RX_PIN, ESP_TX_PIN);
+static char espLineBuf[ESP_LINE_BUF_SIZE];
+static uint8_t espLineLen = 0;
+static bool espLineOverflow = false;
 
-  // Verify bidirectional SPI read/write integrity.
-  uint8_t modeCheck = r.PCD_ReadRegister(MFRC522::ModeReg);
-  uint8_t txCtrl = r.PCD_ReadRegister(MFRC522::TxControlReg);
-  if (modeCheck != 0x3D || (txCtrl & 0x03) != 0x03) {
+static int hexNibble(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  return -1;
+}
+
+static bool parseUidHex(const char *s, uint8_t *uid, uint8_t *uidLen) {
+  size_t n = strlen(s);
+  // MFRC522 UIDs are 4, 7 or 10 bytes -> 8, 14 or 20 hex characters.
+  if (n != 8 && n != 14 && n != 20) {
     return false;
   }
+  uint8_t bytes = n / 2;
+  if (bytes > MAX_UID_LEN) {
+    return false;
+  }
+  for (uint8_t i = 0; i < bytes; i++) {
+    int hi = hexNibble(s[i * 2]);
+    int lo = hexNibble(s[i * 2 + 1]);
+    if (hi < 0 || lo < 0) {
+      return false;
+    }
+    uid[i] = (uint8_t)((hi << 4) | lo);
+  }
+  *uidLen = bytes;
   return true;
 }
 
-static void setReaderFault(uint8_t idx, unsigned long now, bool emitOnChange) {
-  ReaderInfo &ri = readerInfo[idx];
-  ri.lastInitAttemptMs = now;
-  if (ri.state != READER_FAULT) {
-    ri.state = READER_FAULT;
-    ri.uidLen = 0;
-    if (emitOnChange) {
-      emitTagLine(idx);
-    }
+static void handleEspLine(char *line) {
+  size_t n = strlen(line);
+  while (n > 0 && (line[n - 1] == '\r' || line[n - 1] == '\n')) {
+    line[--n] = '\0';
   }
-}
-
-static void pollReader(uint8_t idx, unsigned long now, bool emitOnChange) {
-  MFRC522 &r = readers[idx];
-  ReaderInfo &ri = readerInfo[idx];
-
-  if (ri.state == READER_FAULT) {
-    if ((unsigned long)(now - ri.lastInitAttemptMs) < RFID_RETRY_INIT_MS) {
-      return;
-    }
-    ri.lastInitAttemptMs = now;
-    if (!configureReader(idx)) {
-      return;
-    }
-    // Reader recovered; fall through to perform immediate tag check.
-  } else {
-    uint8_t ver = r.PCD_ReadRegister(MFRC522::VersionReg);
-    if (ver == 0x00 || ver == 0xFF) {
-      ver = r.PCD_ReadRegister(MFRC522::VersionReg);
-    }
-    if (ver == 0x00 || ver == 0xFF) {
-      setReaderFault(idx, now, emitOnChange);
-      return;
-    }
-    uint8_t modeCheck = r.PCD_ReadRegister(MFRC522::ModeReg);
-    uint8_t txCtrl = r.PCD_ReadRegister(MFRC522::TxControlReg);
-    if (modeCheck != 0x3D || (txCtrl & 0x03) != 0x03) {
-      if (!configureReader(idx)) {
-        setReaderFault(idx, now, emitOnChange);
-        return;
-      }
-    }
-  }
-
-  // Ensure standard 106kbps framing before WUPA.
-  r.PCD_WriteRegister(MFRC522::TxModeReg, 0x00);
-  r.PCD_WriteRegister(MFRC522::RxModeReg, 0x00);
-  r.PCD_WriteRegister(MFRC522::ModWidthReg, 0x26);
-
-  uint8_t atqa[2];
-  uint8_t atqaSize = sizeof(atqa);
-  MFRC522::StatusCode status = r.PICC_WakeupA(atqa, &atqaSize);
-
-  bool gotTag = false;
-  if (status == MFRC522::STATUS_OK || status == MFRC522::STATUS_COLLISION) {
-    r.uid.size = 0;
-    status = r.PICC_Select(&r.uid, 0);
-    if (status == MFRC522::STATUS_OK && r.uid.size > 0 && r.uid.size <= MAX_UID_LEN) {
-      gotTag = true;
-      r.PICC_HaltA();
-    }
-    r.PCD_StopCrypto1();
-  }
-
-  if (gotTag) {
-    ri.lastSeenMs = now;
-    bool changed = (ri.state != READER_TAG) ||
-                   (ri.uidLen != r.uid.size) ||
-                   (memcmp(ri.uid, r.uid.uidByte, r.uid.size) != 0);
-    if (changed) {
-      ri.state = READER_TAG;
-      ri.uidLen = r.uid.size;
-      memcpy(ri.uid, r.uid.uidByte, r.uid.size);
-      if (emitOnChange) {
-        emitTagLine(idx);
-      }
-    }
-  } else {
-    if (ri.state == READER_TAG) {
-      if ((unsigned long)(now - ri.lastSeenMs) >= TAG_LOSS_DEBOUNCE_MS) {
-        ri.state = READER_EMPTY;
-        ri.uidLen = 0;
-        if (emitOnChange) {
-          emitTagLine(idx);
-        }
-      }
-    } else if (ri.state == READER_FAULT) {
-      // Recovered from fault and currently empty.
-      ri.state = READER_EMPTY;
-      ri.uidLen = 0;
-      if (emitOnChange) {
-        emitTagLine(idx);
-      }
-    }
-  }
-}
-
-static void pollNextReader(unsigned long now) {
-  if ((unsigned long)(now - lastRfidPollMs) < RFID_POLL_INTERVAL_MS) {
+  if (n < 2 || line[0] != 'S' || line[1] != ' ') {
     return;
   }
-  lastRfidPollMs = now;
-  pollReader(nextReaderIdx, now, true);
-  nextReaderIdx++;
-  if (nextReaderIdx >= NUM_READERS) {
-    nextReaderIdx = 0;
+  const char *payload = line + 2;
+  unsigned long now = millis();
+  ReaderInfo &ri = readerInfo[0];
+
+  if (strcmp_P(payload, PSTR("-")) == 0) {
+    lastEspStatusMs = now;
+    if (ri.state != READER_EMPTY) {
+      ri.state = READER_EMPTY;
+      ri.uidLen = 0;
+      emitTagLine(0);
+    }
+    return;
+  }
+
+  if (strcmp_P(payload, PSTR("!")) == 0) {
+    lastEspStatusMs = now;
+    if (ri.state != READER_FAULT) {
+      ri.state = READER_FAULT;
+      ri.uidLen = 0;
+      emitTagLine(0);
+    }
+    return;
+  }
+
+  uint8_t tmpUid[MAX_UID_LEN];
+  uint8_t tmpLen = 0;
+  if (!parseUidHex(payload, tmpUid, &tmpLen)) {
+    return;
+  }
+
+  lastEspStatusMs = now;
+  ri.lastSeenMs = now;
+  bool changed = (ri.state != READER_TAG) ||
+                 (ri.uidLen != tmpLen) ||
+                 (memcmp(ri.uid, tmpUid, tmpLen) != 0);
+  if (changed) {
+    ri.state = READER_TAG;
+    ri.uidLen = tmpLen;
+    memcpy(ri.uid, tmpUid, tmpLen);
+    emitTagLine(0);
+  }
+}
+
+static void pollEspSerial() {
+  while (espSerial.available() > 0) {
+    int c = espSerial.read();
+    if (c < 0 || c == '\r') {
+      continue;
+    }
+    if (c == '\n') {
+      if (espLineOverflow) {
+        espLineOverflow = false;
+        espLineLen = 0;
+      } else {
+        espLineBuf[espLineLen] = '\0';
+        espLineLen = 0;
+        handleEspLine(espLineBuf);
+      }
+      continue;
+    }
+    if (espLineOverflow) {
+      continue;
+    }
+    if (espLineLen < (ESP_LINE_BUF_SIZE - 1)) {
+      espLineBuf[espLineLen++] = (char)c;
+    } else {
+      espLineOverflow = true;
+    }
+  }
+}
+
+static void checkEspLink(unsigned long now) {
+  ReaderInfo &ri = readerInfo[0];
+  if (ri.state != READER_FAULT &&
+      (unsigned long)(now - lastEspStatusMs) >= ESP_LINK_TIMEOUT_MS) {
+    ri.state = READER_FAULT;
+    ri.uidLen = 0;
+    emitTagLine(0);
   }
 }
 
@@ -383,7 +298,7 @@ static void updateServos(unsigned long now) {
     bool writeOk = true;
     for (uint8_t ch = 0; ch < NUM_SERVOS; ch++) {
       curUs[ch] = targetUs[ch];
-      if (!pcaSetServoUs(ch, (uint16_t)(curUs[ch] + 0.5f))) {
+      if (!servoSetUs(ch, (uint16_t)(curUs[ch] + 0.5f))) {
         writeOk = false;
       }
     }
@@ -392,7 +307,7 @@ static void updateServos(unsigned long now) {
       Serial.print(F("DONE\n"));
     } else {
       disarmServos();
-      emitErr(F("pca"));
+      emitErr(F("servo"));
     }
     return;
   }
@@ -410,13 +325,13 @@ static void updateServos(unsigned long now) {
   for (uint8_t ch = 0; ch < NUM_SERVOS; ch++) {
     float pos = startUs[ch] + (targetUs[ch] - startUs[ch]) * s;
     curUs[ch] = pos;
-    if (!pcaSetServoUs(ch, (uint16_t)(pos + 0.5f))) {
+    if (!servoSetUs(ch, (uint16_t)(pos + 0.5f))) {
       writeOk = false;
     }
   }
   if (!writeOk) {
     disarmServos();
-    emitErr(F("pca"));
+    emitErr(F("servo"));
   }
 }
 
@@ -516,8 +431,8 @@ static void handleLine(char *line) {
     }
     lastHeartbeatMs = now;
     if (!armed) {
-      if (!pcaOk && !pcaInit()) {
-        emitErr(F("pca"));
+      if (!servoReady) {
+        emitErr(F("servo"));
         return;
       }
       if (!hasArmed) {
@@ -526,10 +441,10 @@ static void handleLine(char *line) {
           curUs[ch] = (float)SERVO_ARM_US[ch];
           startUs[ch] = (float)SERVO_ARM_US[ch];
           targetUs[ch] = (float)SERVO_ARM_US[ch];
-          lastTicks[ch] = 0xFFFF;
-          if (!pcaSetServoUs(ch, SERVO_ARM_US[ch])) {
+          servoAttachCh(ch);
+          if (!servoSetUs(ch, SERVO_ARM_US[ch])) {
             disarmServos();
-            emitErr(F("pca"));
+            emitErr(F("servo"));
             return;
           }
         }
@@ -549,10 +464,10 @@ static void handleLine(char *line) {
         curUs[ch] = (float)curRounded;
         startUs[ch] = (float)curRounded;
         targetUs[ch] = (float)SERVO_ARM_US[ch];
-        lastTicks[ch] = 0xFFFF;
-        if (!pcaSetServoUs(ch, curRounded)) {
+        servoAttachCh(ch);
+        if (!servoSetUs(ch, curRounded)) {
           disarmServos();
-          emitErr(F("pca"));
+          emitErr(F("servo"));
           return;
         }
         uint16_t diff = (curRounded > SERVO_ARM_US[ch])
@@ -612,9 +527,9 @@ static void handleLine(char *line) {
       emitErr(F("busy"));
       return;
     }
-    if (!pcaOk) {
+    if (!servoReady) {
       disarmServos();
-      emitErr(F("pca"));
+      emitErr(F("servo"));
       return;
     }
     for (uint8_t ch = 0; ch < NUM_SERVOS; ch++) {
@@ -645,12 +560,7 @@ static void handleLine(char *line) {
       return;
     }
     lastHeartbeatMs = now;
-    armed = moving = false;
-    if (!pcaDisableAll()) {
-      pcaOk = false;
-      emitErr(F("pca-off-unconfirmed"));
-      return;
-    }
+    disarmServos();
     Serial.print(F("OFF\n"));
     return;
   }
@@ -694,67 +604,35 @@ static void processSerial() {
 void setup() {
   Serial.begin(SERIAL_BAUD);
 
-  // Uno hardware SPI SS pin 10 must be OUTPUT HIGH to guarantee SPI master mode.
-  pinMode(SPI_HW_SS_PIN, OUTPUT);
-  digitalWrite(SPI_HW_SS_PIN, HIGH);
+  // Reader starts as fault until the ESP32-S3 sends a valid status line.
+  readerInfo[0].state = READER_FAULT;
+  readerInfo[0].uidLen = 0;
+  readerInfo[0].lastSeenMs = 0;
 
-  // Deselect the MFRC522 reader before starting SPI.
-  for (uint8_t i = 0; i < NUM_READERS; i++) {
-    pinMode(READER_SS_PINS[i], OUTPUT);
-    digitalWrite(READER_SS_PINS[i], HIGH);
-    readerInfo[i].state = READER_EMPTY;
-    readerInfo[i].uidLen = 0;
-    readerInfo[i].lastSeenMs = 0;
-    readerInfo[i].lastInitAttemptMs = 0;
-  }
+  espSerial.begin(ESP_LINK_BAUD);
 
-  // Pulse shared RST pin 9 once, then hold HIGH permanently.
-  pinMode(READER_RST_PIN, OUTPUT);
-  digitalWrite(READER_RST_PIN, LOW);
-  delay(10);
-  digitalWrite(READER_RST_PIN, HIGH);
-  delay(50);
-
-  SPI.begin();
-
-  // Initialize I2C and PCA9685 fail-closed (PWM off, disarmed).
-  Wire.begin();
-  Wire.setClock(100000UL);
-#if defined(WIRE_HAS_TIMEOUT)
-  Wire.setWireTimeout(3000, true);
-#endif
+  // Servos are disarmed at boot: do not attach until ARM is commanded.
+  servoReady = true;
   armed = false;
   moving = false;
-  pcaInit();
 
-  // Initialize the RFID reader and capture initial tag/fault state silently.
-  unsigned long now = millis();
-  for (uint8_t i = 0; i < NUM_READERS; i++) {
-    if (!configureReader(i)) {
-      readerInfo[i].state = READER_FAULT;
-      readerInfo[i].uidLen = 0;
-      readerInfo[i].lastInitAttemptMs = now;
-    } else {
-      pollReader(i, now, false);
-    }
-  }
-
-  lastRfidPollMs = millis();
-  lastHeartbeatMs = lastRfidPollMs;
+  lastHeartbeatMs = millis();
+  lastEspStatusMs = 0;
 
   Serial.print(F("READY 1\n"));
 }
 
 void loop() {
   processSerial();
+  pollEspSerial();
 
   unsigned long now = millis();
   checkHeartbeat(now);
   updateServos(now);
-
-  pollNextReader(now);
+  checkEspLink(now);
 
   now = millis();
   checkHeartbeat(now);
   updateServos(now);
+  checkEspLink(now);
 }
